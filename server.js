@@ -68,21 +68,23 @@ async function analyzeWithOpenAI(tasks, feedback = '') {
 
     const userMessage = buildUserMessage(tasks, feedback);
 
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+    const baseURL = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+    const modelName = process.env.OPENAI_MODEL_NAME || 'gpt-4';
+
+    const response = await fetchWithRetry(`${baseURL}/chat/completions`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${OPENAI_API_KEY}`
         },
         body: JSON.stringify({
-            model: 'gpt-4',
+            model: modelName,
             messages: [
                 { role: 'system', content: SYSTEM_PROMPT },
                 { role: 'user', content: userMessage }
             ],
             max_tokens: 1000,
-            temperature: 0.7,
-            response_format: { type: 'json_object' }
+            temperature: 0.7
         })
     });
 
@@ -107,7 +109,7 @@ async function analyzeWithGemini(tasks, feedback = '') {
     const fullPrompt = `${SYSTEM_PROMPT}\n\n${userMessage}`;
 
     const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent?key=${GEMINI_API_KEY}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${GEMINI_API_KEY}`,
         {
             method: 'POST',
             headers: {
@@ -257,17 +259,50 @@ app.use((err, req, res, next) => {
 });
 
 // ===== 启动服务器 =====
-app.listen(PORT, () => {
-    console.log(`
-╔════════════════════════════════════════╗
-║   ADHD拯救计划 - 服务器已启动          ║
-╚════════════════════════════════════════╝
+/**
+ * 带重试机制的 Fetch
+ */
+async function fetchWithRetry(url, options, retries = 3, backoff = 1000) {
+    try {
+        const response = await fetch(url, options);
 
-🌐 服务器地址: http://localhost:${PORT}
-🤖 AI提供商: ${AI_PROVIDER}
-📊 速率限制: 20次/15分钟
-⏰ 启动时间: ${new Date().toLocaleString('zh-CN')}
+        // 如果是 429 (Too Many Requests) 或 5xx (Server Error)，尝试重试
+        if ((response.status === 429 || response.status >= 500) && retries > 0) {
+            console.log(`请求失败 (${response.status})，${backoff}ms 后重试... 剩余次数: ${retries}`);
+            await new Promise(resolve => setTimeout(resolve, backoff));
+            return fetchWithRetry(url, options, retries - 1, backoff * 2);
+        }
 
-${!OPENAI_API_KEY && !GEMINI_API_KEY ? '⚠️  警告: 未检测到AI API密钥，请检查.env配置' : '✅ AI服务已就绪'}
-    `);
-});
+        return response;
+    } catch (error) {
+        if (retries > 0) {
+            console.log(`网络错误，${backoff}ms 后重试... 剩余次数: ${retries}`);
+            await new Promise(resolve => setTimeout(resolve, backoff));
+            return fetchWithRetry(url, options, retries - 1, backoff * 2);
+        }
+        throw error;
+    }
+}
+
+// ... (keep analyzeWithOpenAI but use fetchWithRetry) ...
+
+// ===== 启动服务器 =====
+// Vercel 需要导出 app，但在本地运行时需要监听端口
+if (require.main === module) {
+    app.listen(PORT, () => {
+        console.log(`
+    ╔════════════════════════════════════════╗
+    ║   ADHD拯救计划 - 服务器已启动          ║
+    ╚════════════════════════════════════════╝
+    
+    🌐 服务器地址: http://localhost:${PORT}
+    🤖 AI提供商: ${AI_PROVIDER}
+    📊 速率限制: 20次/15分钟
+    ⏰ 启动时间: ${new Date().toLocaleString('zh-CN')}
+    
+    ${!OPENAI_API_KEY && !GEMINI_API_KEY ? '⚠️  警告: 未检测到AI API密钥，请检查.env配置' : '✅ AI服务已就绪'}
+        `);
+    });
+}
+
+module.exports = app;
